@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Scoreboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Scoreboard">
+<meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<style>
+* { box-sizing: border-box; margin: 0; }
+:root { --font: "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", "Helvetica Neue", Arial, sans-serif; }
+html, body { height: 100%; overflow: hidden; background: #000; font-family: var(--font); }
+button, input { font: inherit; color: inherit; }
+button { border: 0; background: none; cursor: pointer; touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent; }
+
+#board { position: fixed; display: flex; flex-direction: column; gap: 6px; touch-action: manipulation;
+  inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.row { flex: 1; display: flex; gap: 6px; min-height: 0; }
+.tile { flex: 1; min-width: 0; position: relative; overflow: hidden; background: var(--bg); color: var(--ink); }
+.name { position: absolute; inset: 3% 4% auto; height: 25%; display: flex; flex-direction: column;
+  justify-content: center; text-align: center; font-weight: 700; line-height: 1.05; white-space: pre; }
+.score { position: absolute; inset: 30% 0 5%; display: flex; align-items: center; justify-content: center;
+  font-weight: 800; white-space: pre; }
+/* Invisible controls: top half adds, bottom half subtracts. */
+.hit { position: absolute; left: 0; width: 100%; height: 50%; padding: 0; }
+.plus { top: 0; } .minus { bottom: 0; }
+.hit:focus-visible { outline: 6px solid var(--ink); outline-offset: -8px; }
+.hit.flash { animation: flash .45s ease-out; }
+@keyframes flash { from { background: color-mix(in srgb, var(--ink) 45%, transparent); } to { background: transparent; } }
+
+#open { position: fixed; right: env(safe-area-inset-right); bottom: env(safe-area-inset-bottom);
+  width: 48px; height: 48px; background: #000; color: #bbb; font: 24px/48px sans-serif; padding: 0; border-top-left-radius: 14px; }
+
+dialog { margin: auto; width: min(560px, 94vw); max-height: 94vh; max-height: 94dvh; overflow: auto; border: 0; border-radius: 16px;
+  padding: 20px; background: #1b1b1d; color: #fff; font-size: 20px; }
+dialog::backdrop { background: rgb(0 0 0 / .7); }
+.line { display: flex; gap: 10px; margin-bottom: 8px; }
+.line input { flex: 1; min-width: 0; height: 48px; padding: 0 14px; border: 0; border-left: 14px solid var(--bg);
+  border-radius: 8px; background: #333337; font-weight: 600; }
+dialog button { min-height: 48px; padding: 0 16px; border-radius: 8px; background: #333337; font-weight: 600; }
+dialog button:disabled { opacity: .35; }
+dialog button.armed { background: #c4001d; }
+.actions { display: flex; gap: 10px; margin-top: 16px; }
+#done { margin-left: auto; background: #fff; color: #000; }
+</style>
+</head>
+<body>
+<main id="board"></main>
+<button id="open" aria-label="Set up teams">&#9881;&#xFE0E;</button>
+<dialog id="setup" aria-label="Set up teams">
+  <div id="lines"></div>
+  <div class="actions">
+    <button id="add">Add team</button>
+    <button id="reset">Reset scores</button>
+    <button id="done">Done</button>
+  </div>
+</dialog>
+<script>
+const MAX = 7, KEY = 'scoreboard-v1';
+const COLORS = [['#c4001d','#fff'],['#0b3fd1','#fff'],['#ffd500','#000'],['#006b2d','#fff'],
+                ['#ffffff','#000'],['#6a1bb0','#fff'],['#ff8a00','#000']];
+const $ = id => document.getElementById(id);
+const board = $('board'), setup = $('setup');
+
+function load() {
+  try {
+    const t = JSON.parse(localStorage.getItem(KEY));
+    if (Array.isArray(t) && t.length && t.length <= MAX &&
+        t.every(x => typeof x.name === 'string' && Number.isInteger(x.score) && COLORS[x.color])) return t;
+  } catch {}
+  return COLORS.map((_, i) => ({ name: 'Team ' + (i + 1), score: 0, color: i }));
+}
+let teams = load();
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(teams)); } catch {} };
+
+// --- Text fitting: everything is sized from measured glyphs, so it is as large as the tile allows.
+const ctx = document.createElement('canvas').getContext('2d');
+const family = getComputedStyle(document.documentElement).getPropertyValue('--font');
+const measure = (text, weight) => { ctx.font = `${weight} 100px ${family}`; return ctx.measureText(text); };
+const scoreText = n => String(n).replace('-', '\u2212');
+const scoreSize = (text, w, h) =>
+  Math.min(w * .9 / measure(text, 800).width, h * .65 * .94 / measure('0', 800).actualBoundingBoxAscent) * 100;
+
+function rowsFor(n, r) { // 7 teams in 2 rows -> [4, 3]
+  return Array.from({ length: r }, (_, i) => Math.floor(n / r) + (i < n % r ? 1 : 0));
+}
+function bestRows(n, W, H) { // Uses a two-digit score, so the layout never jumps mid-game.
+  let best, bestSize = 0;
+  for (let r = 1; r <= n; r++) {
+    const rows = rowsFor(n, r), size = scoreSize('00', W / rows[0], H / r);
+    if (size > bestSize) { bestSize = size; best = rows; }
+  }
+  return best;
+}
+function fitName(el, name, w, h) { // One line or two, whichever reads larger.
+  const size = lines => Math.min(w * .92 / Math.max(1, ...lines.map(l => measure(l, 700).width)) * 100,
+                                 h * .25 / lines.length / 1.05);
+  const words = name.trim().split(/\s+/);
+  let best = [words.join(' ')];
+  for (let i = 1; i < words.length; i++) {
+    const two = [words.slice(0, i).join(' '), words.slice(i).join(' ')];
+    if (size(two) > size(best)) best = two;
+  }
+  el.textContent = best.join('\n');
+  el.style.fontSize = size(best) + 'px';
+}
+function fit() {
+  const tiles = [...board.querySelectorAll('.tile')];
+  const m = measure('0', 800);
+  const size = Math.min(...tiles.map((t, i) => {
+    const s = scoreText(teams[i].score);
+    return scoreSize(s.length < 2 ? '00' : s, t.clientWidth, t.clientHeight);
+  }));
+  const shift = (m.actualBoundingBoxAscent - m.fontBoundingBoxAscent + m.fontBoundingBoxDescent) / 200;
+  tiles.forEach((t, i) => {
+    const s = t.querySelector('.score');
+    s.textContent = scoreText(teams[i].score);
+    s.style.fontSize = size + 'px';
+    s.style.transform = `translateY(${shift}em)`; // centre the digits, not the font's line box
+    fitName(t.querySelector('.name'), teams[i].name, t.clientWidth, t.clientHeight);
+    t.querySelector('.plus').ariaLabel = `Add 1 to ${teams[i].name}, now ${teams[i].score}`;
+    t.querySelector('.minus').ariaLabel = `Subtract 1 from ${teams[i].name}, now ${teams[i].score}`;
+  });
+}
+function render() {
+  board.replaceChildren();
+  let i = 0;
+  for (const count of bestRows(teams.length, board.clientWidth, board.clientHeight)) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    for (let c = 0; c < count; c++) {
+      const team = teams[i++], tile = document.createElement('section');
+      tile.className = 'tile';
+      tile.style.setProperty('--bg', COLORS[team.color][0]);
+      tile.style.setProperty('--ink', COLORS[team.color][1]);
+      tile.innerHTML = '<div class="name"></div><div class="score"></div>' +
+        '<button class="hit plus"></button><button class="hit minus"></button>';
+      for (const [cls, d] of [['.plus', 1], ['.minus', -1]]) {
+        const b = tile.querySelector(cls);
+        b.onclick = () => {
+          team.score += d; save(); fit();
+          b.classList.remove('flash'); void b.offsetWidth; b.classList.add('flash');
+        };
+      }
+      row.append(tile);
+    }
+    board.append(row);
+  }
+  fit();
+}
+
+// --- Setup panel
+function twoTap(btn, label, needed, action) { // Destructive buttons need a second tap.
+  btn.textContent = label; btn.classList.remove('armed');
+  let timer;
+  btn.onclick = () => {
+    if (!needed() || btn.classList.contains('armed')) {
+      clearTimeout(timer); btn.classList.remove('armed'); btn.textContent = label; action(); return;
+    }
+    btn.classList.add('armed'); btn.textContent = 'Sure?';
+    timer = setTimeout(() => { btn.classList.remove('armed'); btn.textContent = label; }, 3000);
+  };
+}
+function drawLines() {
+  $('lines').replaceChildren(...teams.map((team, i) => {
+    const line = document.createElement('div'), input = document.createElement('input'), del = document.createElement('button');
+    line.className = 'line';
+    line.style.setProperty('--bg', COLORS[team.color][0]);
+    input.value = team.name; input.maxLength = 24; input.autocomplete = 'off'; input.spellcheck = false;
+    input.ariaLabel = `Team ${i + 1} name`;
+    input.onfocus = () => input.select();
+    input.oninput = () => { team.name = input.value; save(); };
+    input.onkeydown = e => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      const next = line.nextElementSibling;
+      next ? next.querySelector('input').focus() : input.blur();
+    };
+    del.ariaLabel = `Remove ${team.name}`;
+    del.disabled = teams.length === 1;
+    twoTap(del, '\u2715', () => team.score !== 0, () => { teams.splice(teams.indexOf(team), 1); save(); drawLines(); });
+    line.append(input, del);
+    return line;
+  }));
+  $('add').disabled = teams.length >= MAX;
+}
+$('add').onclick = () => {
+  const color = COLORS.findIndex((_, c) => !teams.some(t => t.color === c));
+  teams.push({ name: 'Team ' + (color + 1), score: 0, color });
+  save(); drawLines();
+};
+twoTap($('reset'), 'Reset scores', () => true, () => { teams.forEach(t => t.score = 0); save(); setup.close(); });
+$('open').onclick = () => { drawLines(); setup.showModal(); };
+$('done').onclick = () => setup.close();
+setup.onclose = render;
+
+// --- Keep the iPad awake while the board is showing
+let lock;
+async function stayAwake() {
+  if (document.visibilityState !== 'visible' || (lock && !lock.released)) return;
+  try { lock = await navigator.wakeLock.request('screen'); } catch {}
+}
+document.addEventListener('visibilitychange', stayAwake);
+document.addEventListener('click', stayAwake);
+stayAwake();
+
+new ResizeObserver(render).observe(board);
+if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
