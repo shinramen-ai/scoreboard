@@ -14,14 +14,14 @@
 <link rel="icon" href="icon.png">
 <style>
 * { box-sizing: border-box; margin: 0; }
-:root { --font: "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", "Helvetica Neue", Arial, sans-serif; }
+:root { --side: clamp(84px, 10vw, 124px); --font: "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", "Helvetica Neue", Arial, sans-serif; }
 html, body { height: 100%; overflow: hidden; background: #000; font-family: var(--font); }
 button, input { font: inherit; color: inherit; }
 button { border: 0; background: none; cursor: pointer; touch-action: manipulation;
   -webkit-tap-highlight-color: transparent; }
 
 #board { position: fixed; display: flex; flex-direction: column; gap: 6px; touch-action: manipulation;
-  inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  inset: env(safe-area-inset-top) calc(env(safe-area-inset-right) + var(--side) + 6px) env(safe-area-inset-bottom) env(safe-area-inset-left);
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .row { flex: 1; display: flex; gap: 6px; min-height: 0; }
 .tile { flex: 1; min-width: 0; position: relative; overflow: hidden; background: var(--bg); color: var(--ink); }
@@ -36,8 +36,14 @@ button { border: 0; background: none; cursor: pointer; touch-action: manipulatio
 .hit.flash { animation: flash .45s ease-out; }
 @keyframes flash { from { background: color-mix(in srgb, var(--ink) 45%, transparent); } to { background: transparent; } }
 
-#open { position: fixed; right: env(safe-area-inset-right); bottom: env(safe-area-inset-bottom);
-  width: 48px; height: 48px; background: #000; color: #bbb; font: 24px/48px sans-serif; padding: 0; border-top-left-radius: 14px; }
+#sounds { position: fixed; top: env(safe-area-inset-top); right: env(safe-area-inset-right);
+  bottom: env(safe-area-inset-bottom); width: var(--side); display: flex; flex-direction: column; gap: 6px;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.sound { flex: 1; min-height: 0; padding: 0; background: #26262a; color: #fff; font-size: 18px; font-weight: 600; line-height: 1.2; }
+.sound span { display: block; font-size: 36px; }
+.sound .x { color: #ff3040; font-weight: 800; }
+.sound.playing { background: #fff; color: #000; }
+#open { height: 48px; background: #26262a; color: #bbb; font: 24px/48px sans-serif; padding: 0; }
 
 dialog { margin: auto; width: min(560px, 94vw); max-height: 94vh; max-height: 94dvh; overflow: auto; border: 0; border-radius: 16px;
   padding: 20px; background: #1b1b1d; color: #fff; font-size: 20px; }
@@ -54,7 +60,15 @@ dialog button.armed { background: #c4001d; }
 </head>
 <body>
 <main id="board"></main>
-<button id="open" aria-label="Set up teams">&#9881;&#xFE0E;</button>
+<aside id="sounds" aria-label="Soundboard">
+  <button class="sound" data-sound="buzzer"><span class="x">&#10005;</span>Buzzer</button>
+  <button class="sound" data-sound="wrong"><span>&#128239;</span>Wrong</button>
+  <button class="sound" data-sound="correct"><span>&#127925;</span>Correct</button>
+  <button class="sound" data-sound="airhorn"><span>&#128226;</span>Air horn</button>
+  <button class="sound" data-sound="boom"><span>&#128165;</span>Boom</button>
+  <button class="sound" data-sound="rimshot"><span>&#129345;</span>Ba-dum-tss</button>
+  <button id="open" aria-label="Set up teams">&#9881;&#xFE0E;</button>
+</aside>
 <dialog id="setup" aria-label="Set up teams">
   <div id="lines"></div>
   <div class="actions">
@@ -201,6 +215,117 @@ twoTap($('reset'), 'Reset scores', () => true, () => { teams.forEach(t => t.scor
 $('open').onclick = () => { drawLines(); setup.showModal(); };
 $('done').onclick = () => setup.close();
 setup.onclose = render;
+
+// --- Soundboard: every sound is synthesised here, so there are no audio files to load or license.
+const RATE = 44100;
+function osc(c, out, type, f, t, d, g, attack = .008, release = .04) { // sustained note
+  const o = c.createOscillator(), v = c.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t);
+  v.gain.setValueAtTime(0, t); v.gain.linearRampToValueAtTime(g, t + attack);
+  v.gain.setValueAtTime(g, t + d - release); v.gain.linearRampToValueAtTime(0, t + d);
+  o.connect(v).connect(out); o.start(t); o.stop(t + d);
+  return o;
+}
+function hit(c, out, f, t, decay, g, drop = 1) { // struck note; drop < 1 lets the pitch fall like a drum
+  const o = c.createOscillator(), v = c.createGain();
+  o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f * drop, t + decay * .4);
+  v.gain.setValueAtTime(0, t); v.gain.linearRampToValueAtTime(g, t + .002);
+  v.gain.exponentialRampToValueAtTime(.0005, t + decay);
+  o.connect(v).connect(out); o.start(t); o.stop(t + decay);
+}
+function noise(c, out, t, decay, g, type, freq) {
+  const b = c.createBuffer(1, Math.ceil(decay * RATE), RATE), d = b.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-6 * i / d.length);
+  const s = c.createBufferSource(), q = c.createBiquadFilter(), v = c.createGain();
+  s.buffer = b; q.type = type; q.frequency.value = freq; v.gain.value = g;
+  s.connect(q).connect(v).connect(out); s.start(t);
+}
+function filter(c, out, freq) {
+  const q = c.createBiquadFilter(); q.type = 'lowpass'; q.frequency.value = freq; q.connect(out); return q;
+}
+function drive(c, out, amount) {
+  const w = c.createWaveShaper();
+  w.curve = Float32Array.from({ length: 1025 }, (_, i) => Math.tanh(amount * (i / 512 - 1)));
+  w.connect(out); return w;
+}
+const SOUNDS = { // name: [seconds, draw]
+  buzzer: [1, (c, out) => {
+    const f = filter(c, out, 3200);
+    for (const [type, hz] of [['sawtooth', 110], ['square', 116.5], ['sawtooth', 220], ['square', 311]]) osc(c, f, type, hz, 0, .95, .22);
+  }],
+  wrong: [3, (c, out) => {
+    const brass = (hz, t, d, fall) => {
+      const f = filter(c, out, 500);
+      f.frequency.setValueAtTime(500, t); f.frequency.linearRampToValueAtTime(2600, t + .06);
+      if (fall) f.frequency.linearRampToValueAtTime(700, t + d);
+      for (const ratio of [1, 1.005, .75, .5]) {
+        const o = osc(c, f, 'sawtooth', hz * ratio, t, d, .2, .02, fall ? .3 : .04);
+        if (!fall) continue;
+        for (let k = 1; k <= 60; k++) { // sagging, wobbling last note
+          const x = k / 60;
+          o.frequency.linearRampToValueAtTime(hz * ratio * 2 ** ((-7 * x * x + .35 * Math.sin(x * d * 34)) / 12), t + x * d);
+        }
+      }
+    };
+    brass(293.7, 0, .2); brass(293.7, .27, .2); brass(311.1, .54, .11); brass(293.7, .68, .2);
+    brass(277.2, .98, 1.9, true);
+  }],
+  correct: [1.8, (c, out) => {
+    [1046.5, 1318.5, 1568, 2093].forEach((hz, i) => { // C E G C on wooden bars
+      const t = i * .13, ring = i === 3 ? 1.3 : .6;
+      hit(c, out, hz, t, ring, .5); hit(c, out, hz * 3, t, ring * .35, .16); hit(c, out, hz / 2, t, ring * .6, .12);
+      noise(c, out, t, .02, .25, 'highpass', 3000);
+    });
+  }],
+  airhorn: [1.9, (c, out) => {
+    const f = filter(c, drive(c, out, 2.5), 5200);
+    for (const [t, d] of [[0, .13], [.18, .13], [.36, .13], [.56, 1.2]])
+      for (const hz of [466, 470, 587, 592, 233]) {
+        const o = osc(c, f, 'sawtooth', hz * .93, t, d, .17, .008, d > 1 ? .25 : .03);
+        o.frequency.linearRampToValueAtTime(hz, t + .035);
+        if (d > 1) { o.frequency.setValueAtTime(hz, t + d - .3); o.frequency.linearRampToValueAtTime(hz * .9, t + d); }
+      }
+  }],
+  boom: [2.4, (c, out) => { // driven hard so small iPad speakers still carry the low note
+    const wet = drive(c, filter(c, out, 900), 5);
+    hit(c, wet, 150, 0, 2.3, 1, .33); hit(c, wet, 75, 0, 2, .5, .6);
+    noise(c, out, 0, .12, .7, 'lowpass', 1200); noise(c, out, .02, 1.6, .3, 'lowpass', 350);
+  }],
+  rimshot: [2.2, (c, dest) => {
+    const out = drive(c, dest, 2);
+    const drum = (hz, t) => { hit(c, out, hz, t, .28, .8, .6); noise(c, out, t, .09, .5, 'highpass', 1200); };
+    drum(230, 0); drum(150, .17);
+    hit(c, out, 110, .52, .3, .8, .45);
+    noise(c, out, .52, 1.6, 1.1, 'highpass', 5000); noise(c, out, .52, .5, .35, 'bandpass', 3500);
+  }],
+};
+async function renderSound(name) { // Drawn once up front, at matching peak volume, so taps play instantly.
+  const [seconds, draw] = SOUNDS[name];
+  const c = new OfflineAudioContext(1, Math.ceil(seconds * RATE), RATE);
+  draw(c, c.destination);
+  const buffer = await c.startRendering(), d = buffer.getChannelData(0);
+  let peak = 0;
+  for (const x of d) peak = Math.max(peak, Math.abs(x));
+  for (let i = 0; i < d.length; i++) d[i] *= .9 / peak;
+  return buffer;
+}
+try { navigator.audioSession.type = 'playback'; } catch {} // play even when the iPad is set to silent
+const playing = {};
+let audio;
+for (const btn of document.querySelectorAll('.sound')) {
+  const name = btn.dataset.sound, ready = renderSound(name);
+  btn.onclick = async () => {
+    audio ||= new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state !== 'running') audio.resume(); // iPadOS suspends audio when the app is left
+    const buffer = await ready;
+    playing[name]?.stop(); // tapping again restarts the sound
+    const src = playing[name] = audio.createBufferSource();
+    src.buffer = buffer; src.connect(audio.destination);
+    src.onended = () => { if (playing[name] === src) { delete playing[name]; btn.classList.remove('playing'); } };
+    btn.classList.add('playing');
+    src.start();
+  };
+}
 
 // --- Keep the iPad awake while the board is showing
 let lock;
