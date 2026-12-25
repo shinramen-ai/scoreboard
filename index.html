@@ -14,7 +14,7 @@
 <link rel="icon" href="icon.png">
 <style>
 * { box-sizing: border-box; margin: 0; }
-:root { --side: clamp(84px, 10vw, 124px); --font: "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", "Helvetica Neue", Arial, sans-serif; }
+:root { --side: 60px; --font: "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", "Helvetica Neue", Arial, sans-serif; }
 html, body { height: 100%; overflow: hidden; background: #000; font-family: var(--font); }
 button, input { font: inherit; color: inherit; }
 button { border: 0; background: none; cursor: pointer; touch-action: manipulation;
@@ -37,13 +37,15 @@ button { border: 0; background: none; cursor: pointer; touch-action: manipulatio
 @keyframes flash { from { background: color-mix(in srgb, var(--ink) 45%, transparent); } to { background: transparent; } }
 
 #sounds { position: fixed; top: env(safe-area-inset-top); right: env(safe-area-inset-right);
-  bottom: env(safe-area-inset-bottom); width: var(--side); display: flex; flex-direction: column; gap: 6px;
+  bottom: env(safe-area-inset-bottom); width: var(--side); display: flex; flex-direction: column; justify-content: flex-end; gap: 6px;
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-.sound { flex: 1; min-height: 0; padding: 0; background: #26262a; color: #fff; font-size: 18px; font-weight: 600; line-height: 1.2; }
-.sound span { display: block; font-size: 36px; }
+.sound { height: 60px; min-height: 0; flex-shrink: 1; padding: 0; overflow: hidden; border-radius: 8px; background: #26262a; color: #fff;
+  font-size: 11px; font-weight: 600; line-height: 1.2; }
+.sound b { display: block; font-weight: inherit; overflow: hidden; white-space: nowrap; }
+.sound span { display: block; font-size: 24px; }
 .sound .x { color: #ff3040; font-weight: 800; }
 .sound.playing { background: #fff; color: #000; }
-#open { height: 48px; background: #26262a; color: #bbb; font: 24px/48px sans-serif; padding: 0; }
+#open { height: 48px; border-radius: 8px; background: #26262a; color: #bbb; font: 24px/48px sans-serif; padding: 0; }
 
 dialog { margin: auto; width: min(560px, 94vw); max-height: 94vh; max-height: 94dvh; overflow: auto; border: 0; border-radius: 16px;
   padding: 20px; background: #1b1b1d; color: #fff; font-size: 20px; }
@@ -55,18 +57,23 @@ dialog button { min-height: 48px; padding: 0 16px; border-radius: 8px; backgroun
 dialog button:disabled { opacity: .35; }
 dialog button.armed { background: #c4001d; }
 .actions { display: flex; gap: 10px; margin-top: 16px; }
-#done { margin-left: auto; background: #fff; color: #000; }
+.done { margin-left: auto; background: #fff !important; color: #000; }
+.line .icon { width: 40px; text-align: center; font-size: 26px; line-height: 48px; }
+.line .x { color: #ff3040; }
+#sound-lines input { border-left: 0; }
+.note { font-size: 16px; line-height: 1.35; color: #bbb; margin-bottom: 14px; }
+#sound-error { color: #ff8088; font-size: 17px; }
 </style>
 </head>
 <body>
 <main id="board"></main>
 <aside id="sounds" aria-label="Soundboard">
-  <button class="sound" data-sound="buzzer"><span class="x">&#10005;</span>Buzzer</button>
-  <button class="sound" data-sound="wrong"><span>&#128239;</span>Wrong</button>
-  <button class="sound" data-sound="correct"><span>&#127925;</span>Correct</button>
-  <button class="sound" data-sound="airhorn"><span>&#128226;</span>Air horn</button>
-  <button class="sound" data-sound="boom"><span>&#128165;</span>Boom</button>
-  <button class="sound" data-sound="rimshot"><span>&#129345;</span>Ba-dum-tss</button>
+  <button class="sound" data-sound="buzzer"><span class="x">&#10005;</span><b>Buzzer</b></button>
+  <button class="sound" data-sound="wrong"><span>&#128239;</span><b>Wrong</b></button>
+  <button class="sound" data-sound="correct"><span>&#127925;</span><b>Correct</b></button>
+  <button class="sound" data-sound="airhorn"><span>&#128226;</span><b>Air horn</b></button>
+  <button class="sound" data-sound="boom"><span>&#128165;</span><b>Boom</b></button>
+  <button class="sound" data-sound="rimshot"><span>&#129345;</span><b>Rimshot</b></button>
   <button id="open" aria-label="Set up teams">&#9881;&#xFE0E;</button>
 </aside>
 <dialog id="setup" aria-label="Set up teams">
@@ -74,8 +81,16 @@ dialog button.armed { background: #c4001d; }
   <div class="actions">
     <button id="add">Add team</button>
     <button id="reset">Reset scores</button>
-    <button id="done">Done</button>
+    <button id="open-sounds">Sounds</button>
+    <button id="done" class="done">Done</button>
   </div>
+</dialog>
+<dialog id="sound-setup" aria-label="Set up sounds">
+  <p class="note">Choose your own WAV, MP3 or M4A for any button. Files stay on this iPad.</p>
+  <div id="sound-lines"></div>
+  <p id="sound-error" role="alert"></p>
+  <div class="actions"><button id="sounds-done" class="done">Done</button></div>
+  <input id="file" type="file" accept=".wav,.mp3,.m4a,.aac,audio/*" hidden>
 </dialog>
 <script>
 const MAX = 7, KEY = 'scoreboard-v1';
@@ -303,29 +318,120 @@ async function renderSound(name) { // Drawn once up front, at matching peak volu
   const [seconds, draw] = SOUNDS[name];
   const c = new OfflineAudioContext(1, Math.ceil(seconds * RATE), RATE);
   draw(c, c.destination);
-  const buffer = await c.startRendering(), d = buffer.getChannelData(0);
+  return level(await c.startRendering());
+}
+function level(buffer) { // same peak volume for every sound, built in or uploaded
+  const channels = Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i));
   let peak = 0;
-  for (const x of d) peak = Math.max(peak, Math.abs(x));
-  for (let i = 0; i < d.length; i++) d[i] *= .9 / peak;
+  for (const d of channels) for (const x of d) peak = Math.max(peak, Math.abs(x));
+  if (peak) for (const d of channels) for (let i = 0; i < d.length; i++) d[i] *= .9 / peak;
   return buffer;
 }
-try { navigator.audioSession.type = 'playback'; } catch {} // play even when the iPad is set to silent
-const playing = {};
-let audio;
-for (const btn of document.querySelectorAll('.sound')) {
-  const name = btn.dataset.sound, ready = renderSound(name);
-  btn.onclick = async () => {
-    audio ||= new (window.AudioContext || window.webkitAudioContext)();
-    if (audio.state !== 'running') audio.resume(); // iPadOS suspends audio when the app is left
-    const buffer = await ready;
-    playing[name]?.stop(); // tapping again restarts the sound
-    const src = playing[name] = audio.createBufferSource();
-    src.buffer = buffer; src.connect(audio.destination);
-    src.onended = () => { if (playing[name] === src) { delete playing[name]; btn.classList.remove('playing'); } };
-    btn.classList.add('playing');
-    src.start();
-  };
+// decodeAudioData empties the buffer it is given, so hand it a copy.
+const decode = async data => level(await new OfflineAudioContext(1, 1, RATE).decodeAudioData(data.slice(0)));
+
+// Uploaded files live in this device's IndexedDB, keyed by button.
+function store(mode, use) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open('scoreboard-sounds', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('files');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result, tx = db.transaction('files', mode), req = use(tx.objectStore('files'));
+      tx.oncomplete = () => { db.close(); resolve(req.result); };
+      tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+    };
+  });
 }
+const custom = new Set(); // buttons currently using an uploaded file
+async function loadSound(name) {
+  try {
+    const data = await store('readonly', f => f.get(name));
+    if (data) { const buffer = await decode(data); custom.add(name); return buffer; }
+  } catch {}
+  return renderSound(name);
+}
+try { navigator.audioSession.type = 'playback'; } catch {} // play even when the iPad is set to silent
+const playing = {}, ready = {}, buttons = {};
+let audio;
+function stop(name) {
+  playing[name]?.stop();
+  delete playing[name];
+  buttons[name].classList.remove('playing');
+}
+async function play(name) {
+  audio ||= new (window.AudioContext || window.webkitAudioContext)();
+  if (audio.state !== 'running') audio.resume(); // iPadOS suspends audio when the app is left
+  const buffer = await ready[name], again = playing[name];
+  stop(name);
+  if (again && buffer.duration > 5) return; // second tap stops a long clip, restarts a short one
+  const src = playing[name] = audio.createBufferSource();
+  src.buffer = buffer; src.connect(audio.destination);
+  src.onended = () => { if (playing[name] === src) stop(name); };
+  buttons[name].classList.add('playing');
+  src.start();
+}
+const LABELS = 'scoreboard-sound-labels';
+let labels = {};
+try { labels = JSON.parse(localStorage.getItem(LABELS)) || {}; } catch {}
+const defaults = {};
+function setLabel(name, text) {
+  if (text === defaults[name]) delete labels[name]; else labels[name] = text;
+  buttons[name].querySelector('b').textContent = text;
+  buttons[name].ariaLabel = text || defaults[name];
+  try { localStorage.setItem(LABELS, JSON.stringify(labels)); } catch {}
+}
+for (const btn of document.querySelectorAll('.sound')) {
+  const name = btn.dataset.sound;
+  buttons[name] = btn; defaults[name] = btn.querySelector('b').textContent;
+  ready[name] = loadSound(name);
+  btn.onclick = () => play(name);
+  setLabel(name, typeof labels[name] === 'string' ? labels[name] : defaults[name]);
+}
+
+// --- Sounds panel
+const soundError = text => { $('sound-error').textContent = text; };
+async function drawSounds() {
+  await Promise.all(Object.values(ready)); // so we know which are uploads
+  $('sound-lines').replaceChildren(...Object.keys(buttons).map(name => {
+    const line = document.createElement('div');
+    line.className = 'line';
+    line.innerHTML = '<input maxlength="12" autocomplete="off" spellcheck="false"><button class="try">&#9654;&#xFE0E;</button>' +
+      '<button class="choose"></button><button class="restore">&#10005;</button>';
+    const icon = buttons[name].querySelector('span').cloneNode(true);
+    icon.classList.add('icon'); line.prepend(icon);
+    const input = line.querySelector('input'), restore = line.querySelector('.restore');
+    input.value = labels[name] ?? defaults[name];
+    input.ariaLabel = `Label for ${defaults[name]}`;
+    input.oninput = () => setLabel(name, input.value);
+    line.querySelector('.try').ariaLabel = `Play ${defaults[name]}`;
+    line.querySelector('.try').onclick = () => play(name);
+    line.querySelector('.choose').textContent = custom.has(name) ? 'Replace' : 'Upload';
+    line.querySelector('.choose').onclick = () => { $('file').value = ''; $('file').onchange = () => upload(name, $('file').files[0]); $('file').click(); };
+    restore.ariaLabel = `Restore built-in ${defaults[name]}`;
+    restore.disabled = !custom.has(name);
+    twoTap(restore, '\u2715', () => true, async () => {
+      soundError('');
+      try { await store('readwrite', f => f.delete(name)); } catch { return soundError('Could not remove that file. Try again.'); }
+      stop(name); custom.delete(name); ready[name] = renderSound(name); setLabel(name, defaults[name]); drawSounds();
+    });
+    return line;
+  }));
+}
+async function upload(name, file) {
+  if (!file) return;
+  soundError('');
+  if (file.size > 25e6) return soundError('That file is over 25 MB. Try a shorter clip.');
+  let data, buffer;
+  try { data = await file.arrayBuffer(); buffer = await decode(data); }
+  catch { return soundError(`Could not read \u201c${file.name}\u201d as audio. Try a WAV, MP3 or M4A.`); }
+  stop(name); custom.add(name); ready[name] = Promise.resolve(buffer);
+  try { await store('readwrite', f => f.put(data, name)); navigator.storage?.persist?.().catch(() => {}); }
+  catch { soundError('This sound works now, but the iPad could not save it for next time.'); }
+  drawSounds();
+}
+$('open-sounds').onclick = async () => { soundError(''); await drawSounds(); setup.close(); $('sound-setup').showModal(); };
+$('sounds-done').onclick = () => $('sound-setup').close();
 
 // --- Keep the iPad awake while the board is showing
 let lock;
