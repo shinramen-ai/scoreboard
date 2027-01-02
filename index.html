@@ -29,8 +29,9 @@ button { border: 0; background: none; cursor: pointer; touch-action: manipulatio
   justify-content: center; text-align: center; font-weight: 700; line-height: 1.05; white-space: pre; }
 .score { position: absolute; inset: 30% 0 5%; display: flex; align-items: center; justify-content: center;
   font-weight: 800; white-space: pre; }
-/* Invisible controls: top half adds, bottom half subtracts. */
-.hit { position: absolute; left: 0; width: 100%; height: 50%; padding: 0; }
+/* Invisible controls: top half adds, bottom half subtracts; left 60% is 1 point, right 40% is 5. */
+.hit { position: absolute; left: 0; width: 60%; height: 50%; padding: 0; }
+.five { left: 60%; width: 40%; }
 .plus { top: 0; } .minus { bottom: 0; }
 .hit:focus-visible { outline: 6px solid var(--ink); outline-offset: -8px; }
 .hit.flash { animation: flash .45s ease-out; }
@@ -68,12 +69,12 @@ dialog button.armed { background: #c4001d; }
 <body>
 <main id="board"></main>
 <aside id="sounds" aria-label="Soundboard">
-  <button class="sound" data-sound="buzzer"><span class="x">&#10005;</span><b>Buzzer</b></button>
-  <button class="sound" data-sound="wrong"><span>&#128239;</span><b>Wrong</b></button>
-  <button class="sound" data-sound="correct"><span>&#127925;</span><b>Correct</b></button>
-  <button class="sound" data-sound="airhorn"><span>&#128226;</span><b>Air horn</b></button>
-  <button class="sound" data-sound="boom"><span>&#128165;</span><b>Boom</b></button>
-  <button class="sound" data-sound="rimshot"><span>&#129345;</span><b>Rimshot</b></button>
+  <button class="sound" data-sound="buzzer"><span class="x">&#10005;</span><b>Strike</b></button>
+  <button class="sound" data-sound="wrong"><span>&#127930;</span><b>Wah-wah</b></button>
+  <button class="sound" data-sound="airhorn"><span>&#9989;</span><b>Right</b></button>
+  <button class="sound" data-sound="correct"><span>&#127925;</span><b>Chime</b></button>
+  <button class="sound" data-sound="boom"><span>&#128276;</span><b>Ding</b></button>
+  <button class="sound" data-sound="rimshot"><span>&#128718;&#xFE0F;</span><b>Dings</b></button>
   <button id="open" aria-label="Set up teams">&#9881;&#xFE0E;</button>
 </aside>
 <dialog id="setup" aria-label="Set up teams">
@@ -89,7 +90,8 @@ dialog button.armed { background: #c4001d; }
   <p class="note">Choose your own WAV, MP3 or M4A for any button. Files stay on this iPad.</p>
   <div id="sound-lines"></div>
   <p id="sound-error" role="alert"></p>
-  <div class="actions"><button id="sounds-done" class="done">Done</button></div>
+  <div class="actions"><button id="load-pack">Load sound pack</button><button id="sounds-done" class="done">Done</button></div>
+  <input id="pack" type="file" accept=".json,application/json" hidden>
   <input id="file" type="file" accept=".wav,.mp3,.m4a,.aac,audio/*" hidden>
 </dialog>
 <script>
@@ -155,8 +157,10 @@ function fit() {
     s.style.fontSize = size + 'px';
     s.style.transform = `translateY(${shift}em)`; // centre the digits, not the font's line box
     fitName(t.querySelector('.name'), teams[i].name, t.clientWidth, t.clientHeight);
-    t.querySelector('.plus').ariaLabel = `Add 1 to ${teams[i].name}, now ${teams[i].score}`;
-    t.querySelector('.minus').ariaLabel = `Subtract 1 from ${teams[i].name}, now ${teams[i].score}`;
+    for (const b of t.querySelectorAll('.hit')) {
+      const d = +b.dataset.points;
+      b.ariaLabel = `${d > 0 ? 'Add' : 'Subtract'} ${Math.abs(d)}, ${teams[i].name}, now ${teams[i].score}`;
+    }
   });
 }
 function render() {
@@ -171,9 +175,10 @@ function render() {
       tile.style.setProperty('--bg', COLORS[team.color][0]);
       tile.style.setProperty('--ink', COLORS[team.color][1]);
       tile.innerHTML = '<div class="name"></div><div class="score"></div>' +
-        '<button class="hit plus"></button><button class="hit minus"></button>';
-      for (const [cls, d] of [['.plus', 1], ['.minus', -1]]) {
-        const b = tile.querySelector(cls);
+        '<button class="hit plus" data-points="1"></button><button class="hit plus five" data-points="5"></button>' +
+        '<button class="hit minus" data-points="-1"></button><button class="hit minus five" data-points="-5"></button>';
+      for (const b of tile.querySelectorAll('.hit')) {
+        const d = +b.dataset.points;
         b.onclick = () => {
           team.score += d; save(); fit();
           b.classList.remove('flash'); void b.offsetWidth; b.classList.add('flash');
@@ -258,12 +263,10 @@ function noise(c, out, t, decay, g, type, freq) {
 function filter(c, out, freq) {
   const q = c.createBiquadFilter(); q.type = 'lowpass'; q.frequency.value = freq; q.connect(out); return q;
 }
-function drive(c, out, amount) {
-  const w = c.createWaveShaper();
-  w.curve = Float32Array.from({ length: 1025 }, (_, i) => Math.tanh(amount * (i / 512 - 1)));
-  w.connect(out); return w;
-}
-const SOUNDS = { // name: [seconds, draw]
+const bell = (c, out, hz, t, ring, g = .5) =>
+  [[1, 1], [2.01, .5], [2.76, .35], [5.4, .2]].forEach(([ratio, level]) => hit(c, out, hz * ratio, t, ring / ratio ** .5, g * level));
+// name: [seconds, draw]. Names are also the keys for saved uploads, so they stay put when a button is relabelled.
+const SOUNDS = {
   buzzer: [1, (c, out) => {
     const f = filter(c, out, 3200);
     for (const [type, hz] of [['sawtooth', 110], ['square', 116.5], ['sawtooth', 220], ['square', 311]]) osc(c, f, type, hz, 0, .95, .22);
@@ -292,27 +295,9 @@ const SOUNDS = { // name: [seconds, draw]
       noise(c, out, t, .02, .25, 'highpass', 3000);
     });
   }],
-  airhorn: [1.9, (c, out) => {
-    const f = filter(c, drive(c, out, 2.5), 5200);
-    for (const [t, d] of [[0, .13], [.18, .13], [.36, .13], [.56, 1.2]])
-      for (const hz of [466, 470, 587, 592, 233]) {
-        const o = osc(c, f, 'sawtooth', hz * .93, t, d, .17, .008, d > 1 ? .25 : .03);
-        o.frequency.linearRampToValueAtTime(hz, t + .035);
-        if (d > 1) { o.frequency.setValueAtTime(hz, t + d - .3); o.frequency.linearRampToValueAtTime(hz * .9, t + d); }
-      }
-  }],
-  boom: [2.4, (c, out) => { // driven hard so small iPad speakers still carry the low note
-    const wet = drive(c, filter(c, out, 900), 5);
-    hit(c, wet, 150, 0, 2.3, 1, .33); hit(c, wet, 75, 0, 2, .5, .6);
-    noise(c, out, 0, .12, .7, 'lowpass', 1200); noise(c, out, .02, 1.6, .3, 'lowpass', 350);
-  }],
-  rimshot: [2.2, (c, dest) => {
-    const out = drive(c, dest, 2);
-    const drum = (hz, t) => { hit(c, out, hz, t, .28, .8, .6); noise(c, out, t, .09, .5, 'highpass', 1200); };
-    drum(230, 0); drum(150, .17);
-    hit(c, out, 110, .52, .3, .8, .45);
-    noise(c, out, .52, 1.6, 1.1, 'highpass', 5000); noise(c, out, .52, .5, .35, 'bandpass', 3500);
-  }],
+  airhorn: [1.2, (c, out) => { bell(c, out, 880, 0, 1.2); bell(c, out, 1108, 0, 1); noise(c, out, 0, .04, .3, 'highpass', 2500); }],
+  boom: [1.6, (c, out) => bell(c, out, 1318, 0, 1.6)],
+  rimshot: [1.9, (c, out) => { for (let i = 0; i < 6; i++) bell(c, out, 1568, i * .15, i === 5 ? 1.1 : .4); }],
 };
 async function renderSound(name) { // Drawn once up front, at matching peak volume, so taps play instantly.
   const [seconds, draw] = SOUNDS[name];
@@ -430,6 +415,31 @@ async function upload(name, file) {
   catch { soundError('This sound works now, but the iPad could not save it for next time.'); }
   drawSounds();
 }
+// A sound pack is one JSON file, { scoreboardSounds: { name: base64 audio } }, that fills several buttons at once.
+async function loadPack(file) {
+  if (!file) return;
+  soundError('');
+  const files = {}, buffers = {};
+  try {
+    const pack = JSON.parse(await file.text()).scoreboardSounds;
+    for (const name of Object.keys(buttons)) {
+      if (!pack[name]) continue;
+      files[name] = Uint8Array.from(atob(pack[name]), ch => ch.charCodeAt(0)).buffer;
+      buffers[name] = await decode(files[name]);
+    }
+    if (!Object.keys(files).length) throw 0;
+  } catch { return soundError(`\u201c${file.name}\u201d is not a working sound pack. Nothing was changed.`); }
+  for (const name in files) {
+    stop(name); custom.add(name); ready[name] = Promise.resolve(buffers[name]); setLabel(name, defaults[name]);
+  }
+  try {
+    await store('readwrite', f => { let last; for (const name in files) last = f.put(files[name], name); return last; });
+    navigator.storage?.persist?.().catch(() => {});
+  } catch { soundError('These sounds work now, but the iPad could not save them for next time.'); }
+  drawSounds();
+}
+$('pack').onchange = async () => { await loadPack($('pack').files[0]); $('pack').value = ''; };
+$('load-pack').onclick = () => $('pack').click();
 $('open-sounds').onclick = async () => { soundError(''); await drawSounds(); setup.close(); $('sound-setup').showModal(); };
 $('sounds-done').onclick = () => $('sound-setup').close();
 
